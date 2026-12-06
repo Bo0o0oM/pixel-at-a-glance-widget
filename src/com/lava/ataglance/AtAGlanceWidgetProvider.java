@@ -1,0 +1,547 @@
+package com.lava.ataglance;
+
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.app.job.JobInfo.TriggerContentUri;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.text.format.DateFormat;
+import android.view.View;
+import android.widget.RemoteViews;
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+
+public class AtAGlanceWidgetProvider extends AppWidgetProvider {
+    static final int JOB_ID_CALENDAR_URI = 1001;
+    static final int JOB_ID_NEXT_BOUNDARY = 1002;
+    private static final String PERM_READ_CALENDAR = "android.permission.READ_CALENDAR";
+    private static final String PKG_CALENDAR = "com.google.android.calendar";
+    private static final long ONE_DAY_MS = 86_400_000L;
+
+    private static final class EventDisplay {
+        final long eventId;
+        final long beginMs;
+        final long endMs;
+        final String summary;
+
+        EventDisplay(long eventId, long beginMs, long endMs, String summary) {
+            this.eventId = eventId;
+            this.beginMs = beginMs;
+            this.endMs = endMs;
+            this.summary = summary;
+        }
+    }
+
+    private static final class CalendarQueryResult {
+        final EventDisplay event;
+        final long nextRefreshAtMs;
+
+        CalendarQueryResult(EventDisplay event, long nextRefreshAtMs) {
+            this.event = event;
+            this.nextRefreshAtMs = nextRefreshAtMs;
+        }
+    }
+
+    private static final class TimeOfDayInfo {
+        final int iconResId;
+        final String contentDesc;
+        final long nextTransitionMs;
+
+        TimeOfDayInfo(int iconResId, String contentDesc, long nextTransitionMs) {
+            this.iconResId = iconResId;
+            this.contentDesc = contentDesc;
+            this.nextTransitionMs = nextTransitionMs;
+        }
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        super.onReceive(context, intent);
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_TIME_CHANGED.equals(action)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                || Intent.ACTION_DATE_CHANGED.equals(action)
+                || Intent.ACTION_LOCALE_CHANGED.equals(action)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            updateAllWidgets(context);
+            scheduleCalendarObserverJob(context);
+        }
+    }
+
+    @Override
+    public void onEnabled(Context context) {
+        super.onEnabled(context);
+        scheduleCalendarObserverJob(context);
+    }
+
+    @Override
+    public void onDisabled(Context context) {
+        super.onDisabled(context);
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler != null) {
+            scheduler.cancel(JOB_ID_CALENDAR_URI);
+            scheduler.cancel(JOB_ID_NEXT_BOUNDARY);
+        }
+    }
+
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        updateWidgets(context, appWidgetManager, appWidgetIds);
+        scheduleCalendarObserverJob(context);
+    }
+
+    static void updateAllWidgets(Context context) {
+        AppWidgetManager mgr = AppWidgetManager.getInstance(context);
+        if (mgr == null) {
+            return;
+        }
+        int[] ids = mgr.getAppWidgetIds(new ComponentName(context, AtAGlanceWidgetProvider.class));
+        if (ids != null && ids.length > 0) {
+            updateWidgets(context, mgr, ids);
+        }
+    }
+
+    private static String formatDateHeadline(long nowMs) {
+        Locale loc = Locale.getDefault();
+        Date nowDate = new Date(nowMs);
+        String month = new SimpleDateFormat("MMMM", loc).format(nowDate);
+        String weekday = new SimpleDateFormat("EEEE", loc).format(nowDate);
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        return day + getOrdinalSuffix(day) + " " + month + ", " + weekday;
+    }
+
+    private static final double DELTA_T_MS = 69_200.0;
+    private static final double MEAN_ELONGATION_DEG_PER_DAY = 360.0 / 29.530588853;
+    private static final double[] MOON_PHASE_MAX_DEG = {
+            13.5, 76.5, 103.5, 166.5, 193.5, 256.5, 283.5, 346.5
+    };
+    private static final int[] MOON_PHASE_ICONS = {
+            R.drawable.ic_tod_moon_new,
+            R.drawable.ic_tod_moon_waxing_crescent,
+            R.drawable.ic_tod_moon_first_quarter,
+            R.drawable.ic_tod_moon_waxing_gibbous,
+            R.drawable.ic_tod_moon_full,
+            R.drawable.ic_tod_moon_waning_gibbous,
+            R.drawable.ic_tod_moon_last_quarter,
+            R.drawable.ic_tod_moon_waning_crescent
+    };
+    private static final String[] MOON_PHASE_LABELS = {
+            "Night · New Moon",
+            "Night · Waxing Crescent",
+            "Night · First Quarter",
+            "Night · Waxing Gibbous",
+            "Night · Full Moon",
+            "Night · Waning Gibbous",
+            "Night · Last Quarter",
+            "Night · Waning Crescent"
+    };
+
+    private static TimeOfDayInfo getTimeOfDayInfo(long nowMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        int minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        if (minuteOfDay >= 300 && minuteOfDay < 450) {
+            return new TimeOfDayInfo(
+                    R.drawable.ic_tod_sunrise,
+                    "Sunrise",
+                    buildLocalTimeMs(cal, 0, 7, 30)
+            );
+        }
+        if (minuteOfDay >= 450 && minuteOfDay < 660) {
+            return new TimeOfDayInfo(
+                    R.drawable.ic_tod_sun_morning,
+                    "Morning sun",
+                    buildLocalTimeMs(cal, 0, 11, 0)
+            );
+        }
+        if (minuteOfDay >= 660 && minuteOfDay < 870) {
+            return new TimeOfDayInfo(
+                    R.drawable.ic_tod_sun_noon,
+                    "Noon bright sun",
+                    buildLocalTimeMs(cal, 0, 14, 30)
+            );
+        }
+        if (minuteOfDay >= 870 && minuteOfDay < 990) {
+            return new TimeOfDayInfo(
+                    R.drawable.ic_tod_sun_afternoon,
+                    "Afternoon sun",
+                    buildLocalTimeMs(cal, 0, 16, 30)
+            );
+        }
+        if (minuteOfDay >= 990 && minuteOfDay < 1095) {
+            return new TimeOfDayInfo(
+                    R.drawable.ic_tod_sunset,
+                    "Sunset",
+                    buildLocalTimeMs(cal, 0, 18, 15)
+            );
+        }
+
+        boolean beforeMidnight = (minuteOfDay >= 1095);
+        long nextClockBoundary = buildLocalTimeMs(cal, beforeMidnight ? 1 : 0, beforeMidnight ? 0 : 5, 0);
+        double elongDeg = computeLunarElongationDeg(nowMs);
+        int phaseIndex = getMoonPhaseIndex(elongDeg);
+        long nextMoonBoundary = estimateNextMoonPhaseTransitionMs(nowMs, elongDeg, phaseIndex);
+        return new TimeOfDayInfo(
+                MOON_PHASE_ICONS[phaseIndex],
+                MOON_PHASE_LABELS[phaseIndex],
+                Math.min(nextClockBoundary, nextMoonBoundary)
+        );
+    }
+
+    /**
+     * Computes Sun-Moon true ecliptic elongation (0..360 deg) via Jean Meeus
+     * Astronomical Algorithms (Ch. 25 solar longitude + Ch. 47 ELP-2000/82 principal terms).
+     */
+    private static double computeLunarElongationDeg(long epochMs) {
+        double jdTD = (epochMs + DELTA_T_MS) / 86_400_000.0 + 2440587.5;
+        double t = (jdTD - 2451545.0) / 36525.0;
+        double t2 = t * t;
+        double t3 = t2 * t;
+        double t4 = t3 * t;
+
+        double sunL0 = normalizeDeg(280.46646 + 36000.76983 * t + 0.0003032 * t2);
+        double sunM = normalizeDeg(357.5291092 + 35999.0502909 * t - 0.0001536 * t2 + t3 / 24490000.0);
+        double sunMRad = Math.toRadians(sunM);
+        double sunC = (1.914602 - 0.004817 * t - 0.000014 * t2) * Math.sin(sunMRad)
+                + (0.019993 - 0.000101 * t) * Math.sin(2.0 * sunMRad)
+                + 0.000289 * Math.sin(3.0 * sunMRad);
+        double sunLon = normalizeDeg(sunL0 + sunC);
+
+        double moonLp = normalizeDeg(218.3164477 + 481267.88123421 * t - 0.0015786 * t2 + t3 / 538841.0 - t4 / 65194000.0);
+        double moonD = normalizeDeg(297.8501921 + 445267.1114034 * t - 0.0018819 * t2 + t3 / 545868.0 - t4 / 113065000.0);
+        double moonMp = normalizeDeg(134.9633964 + 477198.8675055 * t + 0.0087414 * t2 + t3 / 69699.0 - t4 / 14712000.0);
+        double moonF = normalizeDeg(93.2720950 + 483202.0175233 * t - 0.0036539 * t2 - t3 / 3526000.0 + t4 / 863310000.0);
+
+        double dRad = Math.toRadians(moonD);
+        double mpRad = Math.toRadians(moonMp);
+        double fRad = Math.toRadians(moonF);
+        double eFactor = 1.0 - 0.002516 * t - 0.0000074 * t2;
+
+        double sumL = 6288774.0 * Math.sin(mpRad)
+                + 1274027.0 * Math.sin(2.0 * dRad - mpRad)
+                + 658314.0 * Math.sin(2.0 * dRad)
+                + 213618.0 * Math.sin(2.0 * mpRad)
+                - 185116.0 * eFactor * Math.sin(sunMRad)
+                - 114332.0 * Math.sin(2.0 * fRad)
+                + 58793.0 * Math.sin(2.0 * dRad - 2.0 * mpRad)
+                + 57066.0 * eFactor * Math.sin(2.0 * dRad - sunMRad - mpRad)
+                + 53322.0 * Math.sin(2.0 * dRad + mpRad)
+                + 45758.0 * eFactor * Math.sin(2.0 * dRad - sunMRad);
+
+        double moonLon = normalizeDeg(moonLp + sumL / 1_000_000.0);
+        return normalizeDeg(moonLon - sunLon);
+    }
+
+    private static int getMoonPhaseIndex(double elongDeg) {
+        if (elongDeg >= MOON_PHASE_MAX_DEG[7] || elongDeg < MOON_PHASE_MAX_DEG[0]) {
+            return 0;
+        }
+        for (int i = 1; i < MOON_PHASE_MAX_DEG.length; i++) {
+            if (elongDeg < MOON_PHASE_MAX_DEG[i]) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private static long estimateNextMoonPhaseTransitionMs(long nowMs, double elongDeg, int phaseIndex) {
+        double nextEdgeDeg = MOON_PHASE_MAX_DEG[phaseIndex];
+        double deltaDeg = normalizeDeg(nextEdgeDeg - elongDeg);
+        if (deltaDeg < 0.05) {
+            deltaDeg = 0.05;
+        }
+        long msToEdge = (long) ((deltaDeg / MEAN_ELONGATION_DEG_PER_DAY) * ONE_DAY_MS);
+        return nowMs + Math.max(300_000L, Math.min(ONE_DAY_MS, msToEdge + 60_000L));
+    }
+
+    private static double normalizeDeg(double deg) {
+        double r = deg % 360.0;
+        return r < 0.0 ? r + 360.0 : r;
+    }
+
+    private static long buildLocalTimeMs(Calendar base, int addDays, int hour, int minute) {
+        Calendar target = (Calendar) base.clone();
+        if (addDays != 0) {
+            target.add(Calendar.DAY_OF_YEAR, addDays);
+        }
+        target.set(Calendar.HOUR_OF_DAY, hour);
+        target.set(Calendar.MINUTE, minute);
+        target.set(Calendar.SECOND, 1);
+        target.set(Calendar.MILLISECOND, 0);
+        return target.getTimeInMillis();
+    }
+
+    private static String getOrdinalSuffix(int day) {
+        if (day >= 11 && day <= 13) {
+            return "th";
+        }
+        switch (day % 10) {
+            case 1:
+                return "st";
+            case 2:
+                return "nd";
+            case 3:
+                return "rd";
+            default:
+                return "th";
+        }
+    }
+
+    private static void updateWidgets(Context context, AppWidgetManager mgr, int[] appWidgetIds) {
+        long now = System.currentTimeMillis();
+        String dateText = formatDateHeadline(now);
+        TimeOfDayInfo tod = getTimeOfDayInfo(now);
+        CalendarQueryResult result = queryNextEvent(context, now);
+        PendingIntent calendarPi = buildAppLaunchPendingIntent(context, PKG_CALENDAR, 10);
+        PendingIntent eventPi = result.event != null
+                ? buildEventPendingIntent(context, result.event)
+                : calendarPi;
+
+        for (int appWidgetId : appWidgetIds) {
+            RemoteViews rv = new RemoteViews(context.getPackageName(), R.layout.at_a_glance_widget);
+            rv.setTextViewText(R.id.date_text, dateText);
+            rv.setImageViewResource(R.id.time_icon, tod.iconResId);
+            rv.setContentDescription(R.id.time_icon, tod.contentDesc);
+            if (calendarPi != null) {
+                rv.setOnClickPendingIntent(R.id.date_text, calendarPi);
+            }
+            if (result.event != null) {
+                rv.setViewVisibility(R.id.event_row, View.VISIBLE);
+                rv.setTextViewText(R.id.event_text, result.event.summary);
+                if (eventPi != null) {
+                    rv.setOnClickPendingIntent(R.id.event_row, eventPi);
+                }
+            } else {
+                rv.setViewVisibility(R.id.event_row, View.GONE);
+            }
+            mgr.updateAppWidget(appWidgetId, rv);
+        }
+
+        long nextBoundaryMs = Math.min(tod.nextTransitionMs, result.nextRefreshAtMs);
+        scheduleBoundaryRefreshJob(context, nextBoundaryMs);
+    }
+
+    private static PendingIntent buildAppLaunchPendingIntent(Context context, String pkg, int reqCode) {
+        Intent launch = context.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null) {
+            return null;
+        }
+        return PendingIntent.getActivity(
+                context,
+                reqCode,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static PendingIntent buildEventPendingIntent(Context context, EventDisplay event) {
+        try {
+            Uri uri = ContentUris.withAppendedId(Uri.parse("content://com.android.calendar/events"), event.eventId);
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.setPackage(PKG_CALENDAR);
+            intent.putExtra("beginTime", event.beginMs);
+            intent.putExtra("endTime", event.endMs);
+            return PendingIntent.getActivity(
+                    context,
+                    12,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+        } catch (Throwable ignored) {
+            return buildAppLaunchPendingIntent(context, PKG_CALENDAR, 12);
+        }
+    }
+
+    private static CalendarQueryResult queryNextEvent(Context context, long now) {
+        long nextMidnight = getNextLocalMidnight(now);
+        long nextRefreshAt = nextMidnight;
+
+        if (context.checkSelfPermission(PERM_READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return new CalendarQueryResult(null, nextRefreshAt);
+        }
+
+        long localTodayUtcStart = getLocalDayStartInUtc(now);
+        long queryStart = now - ONE_DAY_MS;
+        long queryEnd = now + ONE_DAY_MS;
+
+        Uri.Builder builder = Uri.parse("content://com.android.calendar/instances/when").buildUpon();
+        ContentUris.appendId(builder, queryStart);
+        ContentUris.appendId(builder, queryEnd);
+
+        String[] projection = new String[] {
+                "event_id", "title", "begin", "end", "allDay", "selfAttendeeStatus"
+        };
+        String selection = "visible = 1 AND selfAttendeeStatus != 2";
+
+        EventDisplay ongoingTimed = null;
+        EventDisplay upcomingTimed = null;
+        EventDisplay todayAllDay = null;
+
+        Cursor c = null;
+        try {
+            ContentResolver cr = context.getContentResolver();
+            c = cr.query(builder.build(), projection, selection, null, "begin ASC, allDay ASC");
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long eventId = c.getLong(0);
+                    String rawTitle = c.getString(1);
+                    long begin = c.getLong(2);
+                    long end = c.getLong(3);
+                    int allDay = c.getInt(4);
+
+                    String title = (rawTitle != null && !rawTitle.trim().isEmpty())
+                            ? rawTitle.trim()
+                            : "Calendar event";
+
+                    if (allDay == 1) {
+                        if (begin <= localTodayUtcStart && end > localTodayUtcStart && todayAllDay == null) {
+                            todayAllDay = new EventDisplay(eventId, begin, end, "Today \u00B7 " + title);
+                        }
+                        continue;
+                    }
+
+                    if (end <= now) {
+                        continue;
+                    }
+                    if (begin <= now) {
+                        if (ongoingTimed == null) {
+                            String endLabel = formatTime(context, end);
+                            ongoingTimed = new EventDisplay(
+                                    eventId, begin, end,
+                                    "Now \u2013 " + endLabel + " \u00B7 " + title
+                            );
+                            if (end < nextRefreshAt) {
+                                nextRefreshAt = end;
+                            }
+                        }
+                    } else if (begin <= now + ONE_DAY_MS) {
+                        if (upcomingTimed == null) {
+                            String prefix = isSameLocalDay(now, begin)
+                                    ? formatTime(context, begin)
+                                    : "Tomorrow, " + formatTime(context, begin);
+                            upcomingTimed = new EventDisplay(
+                                    eventId, begin, end,
+                                    prefix + " \u00B7 " + title
+                            );
+                            if (begin < nextRefreshAt) {
+                                nextRefreshAt = begin;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return new CalendarQueryResult(null, nextRefreshAt);
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        EventDisplay chosen = ongoingTimed != null
+                ? ongoingTimed
+                : (upcomingTimed != null ? upcomingTimed : todayAllDay);
+        return new CalendarQueryResult(chosen, nextRefreshAt);
+    }
+
+    private static String formatTime(Context context, long timeMs) {
+        String pattern = DateFormat.is24HourFormat(context) ? "HH:mm" : "h:mm a";
+        return new SimpleDateFormat(pattern, Locale.getDefault()).format(new Date(timeMs));
+    }
+
+    private static long getNextLocalMidnight(long now) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(now);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 1);
+        cal.set(Calendar.MILLISECOND, 0);
+        cal.add(Calendar.DAY_OF_YEAR, 1);
+        return cal.getTimeInMillis();
+    }
+
+    private static long getLocalDayStartInUtc(long now) {
+        Calendar local = Calendar.getInstance();
+        local.setTimeInMillis(now);
+        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        utc.clear();
+        utc.set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 0, 0, 0);
+        return utc.getTimeInMillis();
+    }
+
+    private static boolean isSameLocalDay(long msA, long msB) {
+        Calendar a = Calendar.getInstance();
+        a.setTimeInMillis(msA);
+        Calendar b = Calendar.getInstance();
+        b.setTimeInMillis(msB);
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+                && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+
+    static void scheduleCalendarObserverJob(Context context) {
+        try {
+            JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+            if (scheduler == null) {
+                return;
+            }
+            JobInfo info = new JobInfo.Builder(
+                    JOB_ID_CALENDAR_URI,
+                    new ComponentName(context, CalendarSyncJobService.class)
+            )
+                    .addTriggerContentUri(new TriggerContentUri(
+                            Uri.parse("content://com.android.calendar/events"),
+                            TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                    .addTriggerContentUri(new TriggerContentUri(
+                            Uri.parse("content://com.android.calendar/instances/when"),
+                            TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                    .setTriggerContentUpdateDelay(500L)
+                    .setTriggerContentMaxDelay(2000L)
+                    .build();
+            scheduler.schedule(info);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void scheduleBoundaryRefreshJob(Context context, long targetMs) {
+        try {
+            JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+            if (scheduler == null) {
+                return;
+            }
+            long delay = targetMs - System.currentTimeMillis();
+            if (delay < 5_000L) {
+                delay = 5_000L;
+            }
+            JobInfo info = new JobInfo.Builder(
+                    JOB_ID_NEXT_BOUNDARY,
+                    new ComponentName(context, CalendarSyncJobService.class)
+            )
+                    .setMinimumLatency(delay)
+                    .setOverrideDeadline(delay + 30_000L)
+                    .build();
+            scheduler.schedule(info);
+        } catch (Throwable ignored) {
+        }
+    }
+}

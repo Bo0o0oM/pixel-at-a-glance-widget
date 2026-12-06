@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Morning smaller / gentler dim sun -->
+    <path
+        android:fillColor="#30000000"
+        android:pathData="M12,8.1 A4.4,4.4 0 1,0 12,16.9 A4.4,4.4 0 1,0 12,8.1 Z" />
+    <path
+        android:fillColor="#40FFE082"
+        android:pathData="M12,6.4 A5.6,5.6 0 1,0 12,17.6 A5.6,5.6 0 1,0 12,6.4 Z" />
+    <path
+        android:pathData="M12,3.4 L12,5.3 M12,18.7 L12,20.6 M3.4,12 L5.3,12 M18.7,12 L20.6,12 M6.0,6.0 L7.3,7.3 M16.7,16.7 L18.0,18.0 M18.0,6.0 L16.7,7.3 M7.3,16.7 L6.0,18.0"
+        android:strokeColor="#FFF3C4"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+    <path
+        android:fillColor="#FFE082"
+        android:pathData="M12,7.8 A4.2,4.2 0 1,0 12,16.2 A4.2,4.2 0 1,0 12,7.8 Z" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M12,9.3 A2.7,2.7 0 1,0 12,14.7 A2.7,2.7 0 1,0 12,9.3 Z" />
+</vector>

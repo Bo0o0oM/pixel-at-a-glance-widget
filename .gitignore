@@ -1,0 +1,11 @@
+.build/
+compiled/
+classes/
+dex/
+gen/
+*.keystore
+*.jks
+*.idsig
+*.class
+unsigned-unaligned.apk
+aligned.apk

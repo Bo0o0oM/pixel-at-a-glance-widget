@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Peak noon bright bold radiant sun -->
+    <path
+        android:fillColor="#38000000"
+        android:pathData="M12,6.4 A6.0,6.0 0 1,0 12,18.4 A6.0,6.0 0 1,0 12,6.4 Z" />
+    <path
+        android:fillColor="#4DFFF59D"
+        android:pathData="M12,4.4 A7.6,7.6 0 1,0 12,19.6 A7.6,7.6 0 1,0 12,4.4 Z" />
+    <path
+        android:pathData="M12,1.6 L12,4.2 M12,19.8 L12,22.4 M1.6,12 L4.2,12 M19.8,12 L22.4,12 M4.6,4.6 L6.5,6.5 M17.5,17.5 L19.4,19.4 M19.4,4.6 L17.5,6.5 M6.5,17.5 L4.6,19.4"
+        android:strokeColor="#FFFFE57F"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M12,6.2 A5.8,5.8 0 1,0 12,17.8 A5.8,5.8 0 1,0 12,6.2 Z" />
+    <path
+        android:fillColor="#FFFF8D"
+        android:pathData="M12,8.1 A3.9,3.9 0 1,0 12,15.9 A3.9,3.9 0 1,0 12,8.1 Z" />
+</vector>
