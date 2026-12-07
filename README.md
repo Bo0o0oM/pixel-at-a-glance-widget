@@ -5,7 +5,7 @@ A lightweight, dependency-free Android 14 widget built to plug into Android Go /
 ## Features
 
 - **Centered Material Layout:** Centered date header + divider bar + time-of-day graphic, with an optional translucent Material pill centered beneath for upcoming/ongoing Calendar events ([`res/layout/at_a_glance_widget.xml`](res/layout/at_a_glance_widget.xml)).
-- **Ordinal Date Headline:** Displays full ordinal date format (`6th December, Sunday | <graphic>`) synchronized with `TIME_SET`, `TIMEZONE_CHANGED`, `DATE_CHANGED`, `LOCALE_CHANGED`, `BOOT_COMPLETED`, and `JobScheduler` boundary timers. Tapping the date launches Google Calendar (`com.google.android.calendar`).
+- **Ordinal Date Headline:** Displays full ordinal date format (`6th December, Sunday | <graphic>`) synchronized with `AlarmManager` `RTC_WAKEUP` alarms (boundary transitions + 30-min periodic safety refresh), ping-pong `JobScheduler` fallback, `TIME_SET`, `TIMEZONE_CHANGED`, `DATE_CHANGED`, `LOCALE_CHANGED`, and `BOOT_COMPLETED`. Tapping the date launches Google Calendar (`com.google.android.calendar`).
 - **6-Stage Solar & Lunar Progression (`28dp` bold vector graphics):**
   - `05:00 – 07:29` — Sunrise (`ic_tod_sunrise.xml`)
   - `07:30 – 10:59` — Morning sun (`ic_tod_sun_morning.xml`)
@@ -23,12 +23,12 @@ A lightweight, dependency-free Android 14 widget built to plug into Android Go /
 
 ## Project Structure
 
-- `AndroidManifest.xml` — Widget provider (`minSdk=34`, `targetSdk=34`), `READ_CALENDAR` + `RECEIVE_BOOT_COMPLETED`, and `CalendarSyncJobService`.
+- `AndroidManifest.xml` — Widget provider (`minSdk=34`, `targetSdk=34`), `READ_CALENDAR` + `RECEIVE_BOOT_COMPLETED` + `SCHEDULE_EXACT_ALARM`, `ACTION_BOUNDARY_REFRESH`, and `CalendarSyncJobService`.
 - `src/com/lava/ataglance/` — Widget provider logic, lunar elongation math, calendar queries, and `JobService`.
 - `res/layout/`, `res/drawable/`, `res/xml/` — Centered layout, translucent Material pill background, Material You (`@android:color/system_accent1_100`) calendar icon, 5 solar graphics, and 8 moon phase vectors.
 - `test/VerifyWidgetTime.java` — Bytecode verification test validating daytime windows, Moon phase progression, and USNO New/Full Moon timestamps.
 - `build.ps1` — Standalone PowerShell build & verification script (no Gradle wrapper required, only Android SDK Build-Tools + JDK 17+).
-- `release/ataglance.apk` — Prebuilt debug-signed APK (`v4.0`, `versionCode=4`).
+- `release/ataglance.apk` — Prebuilt debug-signed APK (`v4.1`, `versionCode=5`).
 
 ## Build & Run Tests (Windows / PowerShell)
 
@@ -50,11 +50,12 @@ This compiles resources with `aapt2`, compiles Java classes, runs `VerifyWidgetT
    ```powershell
    adb shell settings put global SEARCH_PROVIDER_PACKAGE_NAME com.lava.ataglance
    ```
-3. Exempt the widget-only package from Android 14 standby bucket throttling, Doze restriction, and 90-day permission auto-revoke:
+3. Exempt the widget-only package from Android 14 standby bucket throttling, Doze restriction, 90-day permission auto-revoke, and grant exact wake alarms (so time-of-day transitions fire on time even while the screen sleeps):
    ```powershell
    adb shell cmd deviceidle whitelist +com.lava.ataglance
    adb shell am set-standby-bucket com.lava.ataglance active
    adb shell cmd appops set com.lava.ataglance AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore
+   adb shell cmd appops set com.lava.ataglance SCHEDULE_EXACT_ALARM allow
    ```
 4. Restart the launcher cleanly so it binds the provider:
    ```powershell

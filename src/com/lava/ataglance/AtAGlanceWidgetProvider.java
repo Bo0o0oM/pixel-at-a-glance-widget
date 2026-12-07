@@ -1,5 +1,6 @@
 package com.lava.ataglance;
 
+import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
@@ -24,8 +25,13 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 public class AtAGlanceWidgetProvider extends AppWidgetProvider {
-    static final int JOB_ID_CALENDAR_URI = 1001;
-    static final int JOB_ID_NEXT_BOUNDARY = 1002;
+    static final int JOB_ID_CALENDAR_A = 1001;
+    static final int JOB_ID_CALENDAR_B = 1004;
+    static final int JOB_ID_BOUNDARY_A = 1002;
+    static final int JOB_ID_BOUNDARY_B = 1003;
+    static final String ACTION_BOUNDARY_REFRESH = "com.lava.ataglance.ACTION_BOUNDARY_REFRESH";
+    private static final int REQ_BOUNDARY_ALARM = 2001;
+    private static final long MAX_ALARM_INTERVAL_MS = 30L * 60_000L;
     private static final String PERM_READ_CALENDAR = "android.permission.READ_CALENDAR";
     private static final String PKG_CALENDAR = "com.google.android.calendar";
     private static final long ONE_DAY_MS = 86_400_000L;
@@ -78,43 +84,55 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
                 || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
                 || Intent.ACTION_DATE_CHANGED.equals(action)
                 || Intent.ACTION_LOCALE_CHANGED.equals(action)
-                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            updateAllWidgets(context);
-            scheduleCalendarObserverJob(context);
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || ACTION_BOUNDARY_REFRESH.equals(action)) {
+            long nextBoundaryMs = updateAllWidgetsAndReturnNext(context);
+            scheduleNextRefresh(context, nextBoundaryMs, -1);
+            scheduleCalendarObserverJob(context, -1);
         }
     }
 
     @Override
     public void onEnabled(Context context) {
         super.onEnabled(context);
-        scheduleCalendarObserverJob(context);
+        long nextBoundaryMs = updateAllWidgetsAndReturnNext(context);
+        scheduleNextRefresh(context, nextBoundaryMs, -1);
+        scheduleCalendarObserverJob(context, -1);
     }
 
     @Override
     public void onDisabled(Context context) {
         super.onDisabled(context);
+        AlarmManager am = context.getSystemService(AlarmManager.class);
+        if (am != null) {
+            am.cancel(buildBoundaryAlarmPendingIntent(context));
+        }
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler != null) {
-            scheduler.cancel(JOB_ID_CALENDAR_URI);
-            scheduler.cancel(JOB_ID_NEXT_BOUNDARY);
+            scheduler.cancel(JOB_ID_CALENDAR_A);
+            scheduler.cancel(JOB_ID_CALENDAR_B);
+            scheduler.cancel(JOB_ID_BOUNDARY_A);
+            scheduler.cancel(JOB_ID_BOUNDARY_B);
         }
     }
 
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
-        updateWidgets(context, appWidgetManager, appWidgetIds);
-        scheduleCalendarObserverJob(context);
+        long nextBoundaryMs = updateWidgets(context, appWidgetManager, appWidgetIds);
+        scheduleNextRefresh(context, nextBoundaryMs, -1);
+        scheduleCalendarObserverJob(context, -1);
     }
 
-    static void updateAllWidgets(Context context) {
+    static long updateAllWidgetsAndReturnNext(Context context) {
         AppWidgetManager mgr = AppWidgetManager.getInstance(context);
         if (mgr == null) {
-            return;
+            return System.currentTimeMillis() + MAX_ALARM_INTERVAL_MS;
         }
         int[] ids = mgr.getAppWidgetIds(new ComponentName(context, AtAGlanceWidgetProvider.class));
         if (ids != null && ids.length > 0) {
-            updateWidgets(context, mgr, ids);
+            return updateWidgets(context, mgr, ids);
         }
+        return System.currentTimeMillis() + MAX_ALARM_INTERVAL_MS;
     }
 
     private static String formatDateHeadline(long nowMs) {
@@ -284,7 +302,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
         target.set(Calendar.HOUR_OF_DAY, hour);
         target.set(Calendar.MINUTE, minute);
-        target.set(Calendar.SECOND, 1);
+        target.set(Calendar.SECOND, 2);
         target.set(Calendar.MILLISECOND, 0);
         return target.getTimeInMillis();
     }
@@ -305,7 +323,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static void updateWidgets(Context context, AppWidgetManager mgr, int[] appWidgetIds) {
+    private static long updateWidgets(Context context, AppWidgetManager mgr, int[] appWidgetIds) {
         long now = System.currentTimeMillis();
         String dateText = formatDateHeadline(now);
         TimeOfDayInfo tod = getTimeOfDayInfo(now);
@@ -335,8 +353,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
             mgr.updateAppWidget(appWidgetId, rv);
         }
 
-        long nextBoundaryMs = Math.min(tod.nextTransitionMs, result.nextRefreshAtMs);
-        scheduleBoundaryRefreshJob(context, nextBoundaryMs);
+        return Math.min(tod.nextTransitionMs, result.nextRefreshAtMs);
     }
 
     private static PendingIntent buildAppLaunchPendingIntent(Context context, String pkg, int reqCode) {
@@ -499,14 +516,55 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
                 && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
     }
 
-    static void scheduleCalendarObserverJob(Context context) {
+    static void scheduleNextRefresh(Context context, long targetMs, int runningJobId) {
+        scheduleBoundaryAlarm(context, targetMs);
+        scheduleBoundaryRefreshJob(context, targetMs, runningJobId);
+    }
+
+    private static PendingIntent buildBoundaryAlarmPendingIntent(Context context) {
+        Intent intent = new Intent(context, AtAGlanceWidgetProvider.class);
+        intent.setAction(ACTION_BOUNDARY_REFRESH);
+        return PendingIntent.getBroadcast(
+                context,
+                REQ_BOUNDARY_ALARM,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static void scheduleBoundaryAlarm(Context context, long targetMs) {
+        try {
+            AlarmManager am = context.getSystemService(AlarmManager.class);
+            if (am == null) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            long triggerAt = Math.max(now + 5_000L, Math.min(targetMs, now + MAX_ALARM_INTERVAL_MS));
+            PendingIntent pi = buildBoundaryAlarmPendingIntent(context);
+            if (am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void scheduleCalendarObserverJob(Context context, int runningJobId) {
         try {
             JobScheduler scheduler = context.getSystemService(JobScheduler.class);
             if (scheduler == null) {
                 return;
             }
+            int activeCalId = (runningJobId == JOB_ID_CALENDAR_A || runningJobId == JOB_ID_CALENDAR_B)
+                    ? runningJobId : -1;
+            int targetId = (activeCalId == JOB_ID_CALENDAR_A) ? JOB_ID_CALENDAR_B : JOB_ID_CALENDAR_A;
+            int otherId = (targetId == JOB_ID_CALENDAR_A) ? JOB_ID_CALENDAR_B : JOB_ID_CALENDAR_A;
+            if (activeCalId == -1) {
+                scheduler.cancel(otherId);
+            }
             JobInfo info = new JobInfo.Builder(
-                    JOB_ID_CALENDAR_URI,
+                    targetId,
                     new ComponentName(context, CalendarSyncJobService.class)
             )
                     .addTriggerContentUri(new TriggerContentUri(
@@ -523,18 +581,23 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static void scheduleBoundaryRefreshJob(Context context, long targetMs) {
+    private static void scheduleBoundaryRefreshJob(Context context, long targetMs, int runningJobId) {
         try {
             JobScheduler scheduler = context.getSystemService(JobScheduler.class);
             if (scheduler == null) {
                 return;
             }
-            long delay = targetMs - System.currentTimeMillis();
-            if (delay < 5_000L) {
-                delay = 5_000L;
+            int activeBoundaryId = (runningJobId == JOB_ID_BOUNDARY_A || runningJobId == JOB_ID_BOUNDARY_B)
+                    ? runningJobId : -1;
+            int targetId = (activeBoundaryId == JOB_ID_BOUNDARY_A) ? JOB_ID_BOUNDARY_B : JOB_ID_BOUNDARY_A;
+            int otherId = (targetId == JOB_ID_BOUNDARY_A) ? JOB_ID_BOUNDARY_B : JOB_ID_BOUNDARY_A;
+            if (activeBoundaryId == -1) {
+                scheduler.cancel(otherId);
             }
+            long now = System.currentTimeMillis();
+            long delay = Math.max(5_000L, Math.min(targetMs - now, MAX_ALARM_INTERVAL_MS));
             JobInfo info = new JobInfo.Builder(
-                    JOB_ID_NEXT_BOUNDARY,
+                    targetId,
                     new ComponentName(context, CalendarSyncJobService.class)
             )
                     .setMinimumLatency(delay)
