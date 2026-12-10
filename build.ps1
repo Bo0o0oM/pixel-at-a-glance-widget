@@ -67,11 +67,11 @@ $unaligned = Join-Path $buildDir "unsigned-unaligned.apk"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $javaFiles = @((Get-ChildItem $genDir -Recurse -Filter "*.java").FullName) + @((Get-ChildItem (Join-Path $PSScriptRoot "src") -Recurse -Filter "*.java").FullName)
-& $javac -source 11 -target 11 -Xlint:-options -cp $androidJar -d $classesApp $javaFiles
+& $javac -encoding UTF-8 -source 11 -target 11 -Xlint:-options -cp $androidJar -d $classesApp $javaFiles
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($RunTests) {
-    & $javac -cp "$classesApp;$androidJar" -d $classesTest (Join-Path $PSScriptRoot "test\VerifyWidgetTime.java")
+    & $javac -encoding UTF-8 -cp "$classesApp;$androidJar" -d $classesTest (Join-Path $PSScriptRoot "test\VerifyWidgetTime.java")
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $java -cp "$classesTest;$classesApp;$androidJar" VerifyWidgetTime
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

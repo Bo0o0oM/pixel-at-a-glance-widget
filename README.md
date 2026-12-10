@@ -21,14 +21,21 @@ A lightweight, dependency-free Android 14 widget built to plug into Android Go /
   - Prioritizes active timed events (`Now – h:mm · Title`), then upcoming timed events within 24 hours, then today's all-day events (`Today · Title`).
   - Uses `JobScheduler` `TriggerContentUri` (`CalendarSyncJobService`) for near-instant refresh on calendar edits plus boundary scheduling for event start/end and solar/lunar transitions. Tapping the event pill opens that specific event in Calendar.
 
+- **Auto-Healing Failsafe (`v5.0`, `WRITE_SECURE_SETTINGS` + `QsbRebindTriggerReceiver`):**
+  - If an OS reboot, storage trim, or system reset clears `Settings.Global.SEARCH_PROVIDER_PACKAGE_NAME` (leaving `Launcher3`'s top container blank), `AtAGlanceWidgetProvider` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `ACTION_BOUNDARY_REFRESH`, `onUpdate`), `CalendarSyncJobService`, and `AtAGlanceActivity` automatically restore `SEARCH_PROVIDER_PACKAGE_NAME=com.lava.ataglance`.
+  - Whenever restored (or triggered manually), `triggerQsbRebind()` toggles `QsbRebindTriggerReceiver`'s component enabled state (`PackageManager.DONT_KILL_APP`), causing `AppWidgetService` to notify `QsbWidgetHost.onProvidersChanged()` so `Launcher3`'s `QsbFragment` re-inflates and attaches the widget live without a launcher restart or ADB.
+- **In-Phone Recovery & Diagnostics App (`AtAGlanceActivity`):**
+  - Installs an **At a Glance** icon in the app drawer (`v5.0` live preview + `System Health` status for QSB slot, `WRITE_SECURE_SETTINGS`, bound widget count, calendar access, exact wake alarms, and battery optimization).
+  - Includes one-tap **Re-enable & Refresh Glance**, **Go to Home Screen**, and **Grant Missing Permissions / Settings** buttons in case Glance ever disappears again.
+
 ## Project Structure
 
-- `AndroidManifest.xml` — Widget provider (`minSdk=34`, `targetSdk=34`), `READ_CALENDAR` + `RECEIVE_BOOT_COMPLETED` + `SCHEDULE_EXACT_ALARM`, `ACTION_BOUNDARY_REFRESH`, and `CalendarSyncJobService`.
-- `src/com/lava/ataglance/` — Widget provider logic, lunar elongation math, calendar queries, and `JobService`.
-- `res/layout/`, `res/drawable/`, `res/xml/` — Centered layout, translucent Material pill background, Material You (`@android:color/system_accent1_100`) calendar icon, 5 solar graphics, and 8 moon phase vectors.
+- `AndroidManifest.xml` — Widget provider (`minSdk=34`, `targetSdk=34`), `AtAGlanceActivity` launcher UI, `READ_CALENDAR` + `RECEIVE_BOOT_COMPLETED` + `SCHEDULE_EXACT_ALARM` + `WRITE_SECURE_SETTINGS`, `ACTION_BOUNDARY_REFRESH`, `QsbRebindTriggerReceiver`, and `CalendarSyncJobService`.
+- `src/com/lava/ataglance/` — `AtAGlanceWidgetProvider` (widget logic, astronomical lunar math, calendar queries, `ensureSearchProvider`/`triggerQsbRebind`), `AtAGlanceActivity` (live preview, health diagnostics, 1-tap re-enable UI), `CalendarSyncJobService`, and `QsbRebindTriggerReceiver`.
+- `res/layout/`, `res/drawable/`, `res/xml/` — Centered widget layout, companion activity UI, launcher icon, translucent Material pill/cards, 5 solar graphics, 8 moon phase vectors, and QSB rebind trigger metadata (`widgetCategory="home_screen"`).
 - `test/VerifyWidgetTime.java` — Bytecode verification test validating daytime windows, Moon phase progression, and USNO New/Full Moon timestamps.
 - `build.ps1` — Standalone PowerShell build & verification script (no Gradle wrapper required, only Android SDK Build-Tools + JDK 17+).
-- `release/ataglance.apk` — Prebuilt debug-signed APK (`v4.1`, `versionCode=5`).
+- `release/ataglance.apk` — Prebuilt debug-signed APK (`v5.0`, `versionCode=6`).
 
 ## Build & Run Tests (Windows / PowerShell)
 
@@ -46,18 +53,19 @@ This compiles resources with `aapt2`, compiles Java classes, runs `VerifyWidgetT
    ```powershell
    adb install -r -g release\ataglance.apk
    ```
-2. Point AOSP/Go `Launcher3` `QsbContainerView` to the widget provider:
+2. Grant `WRITE_SECURE_SETTINGS` (one-time) so the app can self-heal `SEARCH_PROVIDER_PACKAGE_NAME` without ADB if cleared later, and set it initially:
    ```powershell
+   adb shell pm grant com.lava.ataglance android.permission.WRITE_SECURE_SETTINGS
    adb shell settings put global SEARCH_PROVIDER_PACKAGE_NAME com.lava.ataglance
    ```
-3. Exempt the widget-only package from Android 14 standby bucket throttling, Doze restriction, 90-day permission auto-revoke, and grant exact wake alarms (so time-of-day transitions fire on time even while the screen sleeps):
+3. Exempt the package from Android 14 standby bucket throttling, Doze restriction, 90-day permission auto-revoke, and grant exact wake alarms (so time-of-day transitions and failsafe checks fire on time even while the screen sleeps):
    ```powershell
    adb shell cmd deviceidle whitelist +com.lava.ataglance
    adb shell am set-standby-bucket com.lava.ataglance active
    adb shell cmd appops set com.lava.ataglance AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore
    adb shell cmd appops set com.lava.ataglance SCHEDULE_EXACT_ALARM allow
    ```
-4. Restart the launcher cleanly so it binds the provider:
+4. Restart the launcher cleanly (or open the **At a Glance** app and tap **Re-enable & Refresh Glance**):
    ```powershell
    adb shell am force-stop com.android.launcher3
    adb shell input keyevent KEYCODE_HOME

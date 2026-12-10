@@ -9,9 +9,13 @@ public class CalendarSyncJobService extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         final int jobId = (params != null) ? params.getJobId() : -1;
+        final boolean restored = AtAGlanceWidgetProvider.ensureSearchProvider(this);
         final long nextBoundaryMs = AtAGlanceWidgetProvider.updateAllWidgetsAndReturnNext(this);
         jobFinished(params, false);
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (restored) {
+                AtAGlanceWidgetProvider.triggerQsbRebind(getApplicationContext());
+            }
             AtAGlanceWidgetProvider.scheduleNextRefresh(getApplicationContext(), nextBoundaryMs, jobId);
             if (jobId == AtAGlanceWidgetProvider.JOB_ID_CALENDAR_A
                     || jobId == AtAGlanceWidgetProvider.JOB_ID_CALENDAR_B) {

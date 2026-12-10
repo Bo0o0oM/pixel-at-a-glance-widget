@@ -15,6 +15,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.provider.Settings;
 import android.text.format.DateFormat;
 import android.view.View;
 import android.widget.RemoteViews;
@@ -30,13 +31,18 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
     static final int JOB_ID_BOUNDARY_A = 1002;
     static final int JOB_ID_BOUNDARY_B = 1003;
     static final String ACTION_BOUNDARY_REFRESH = "com.lava.ataglance.ACTION_BOUNDARY_REFRESH";
+    static final int REPAIR_OK_ALREADY_ACTIVE = 0;
+    static final int REPAIR_OK_REBOUND = 1;
+    static final int REPAIR_NEEDS_PERMISSION = 2;
     private static final int REQ_BOUNDARY_ALARM = 2001;
     private static final long MAX_ALARM_INTERVAL_MS = 30L * 60_000L;
     private static final String PERM_READ_CALENDAR = "android.permission.READ_CALENDAR";
+    private static final String PERM_WRITE_SECURE_SETTINGS = "android.permission.WRITE_SECURE_SETTINGS";
+    private static final String SETTING_SEARCH_PROVIDER = "SEARCH_PROVIDER_PACKAGE_NAME";
     private static final String PKG_CALENDAR = "com.google.android.calendar";
     private static final long ONE_DAY_MS = 86_400_000L;
 
-    private static final class EventDisplay {
+    static final class EventDisplay {
         final long eventId;
         final long beginMs;
         final long endMs;
@@ -50,7 +56,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static final class CalendarQueryResult {
+    static final class CalendarQueryResult {
         final EventDisplay event;
         final long nextRefreshAtMs;
 
@@ -60,7 +66,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static final class TimeOfDayInfo {
+    static final class TimeOfDayInfo {
         final int iconResId;
         final String contentDesc;
         final long nextTransitionMs;
@@ -86,9 +92,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
                 || Intent.ACTION_LOCALE_CHANGED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || ACTION_BOUNDARY_REFRESH.equals(action)) {
-            long nextBoundaryMs = updateAllWidgetsAndReturnNext(context);
-            scheduleNextRefresh(context, nextBoundaryMs, -1);
-            scheduleCalendarObserverJob(context, -1);
+            repairAndRefresh(context, false);
         }
     }
 
@@ -118,9 +122,84 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
 
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        ensureSearchProvider(context);
         long nextBoundaryMs = updateWidgets(context, appWidgetManager, appWidgetIds);
         scheduleNextRefresh(context, nextBoundaryMs, -1);
         scheduleCalendarObserverJob(context, -1);
+    }
+
+    static boolean isSearchProviderActive(Context context) {
+        try {
+            String current = Settings.Global.getString(
+                    context.getContentResolver(), SETTING_SEARCH_PROVIDER);
+            return context.getPackageName().equals(current);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean hasWriteSecureSettings(Context context) {
+        return context.checkSelfPermission(PERM_WRITE_SECURE_SETTINGS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static int getBoundWidgetCount(Context context) {
+        AppWidgetManager mgr = AppWidgetManager.getInstance(context);
+        if (mgr == null) {
+            return 0;
+        }
+        int[] ids = mgr.getAppWidgetIds(new ComponentName(context, AtAGlanceWidgetProvider.class));
+        return (ids != null) ? ids.length : 0;
+    }
+
+    static boolean ensureSearchProvider(Context context) {
+        if (isSearchProviderActive(context)) {
+            return false;
+        }
+        if (!hasWriteSecureSettings(context)) {
+            return false;
+        }
+        try {
+            Settings.Global.putString(
+                    context.getContentResolver(), SETTING_SEARCH_PROVIDER, context.getPackageName());
+            return isSearchProviderActive(context);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void triggerQsbRebind(Context context) {
+        try {
+            final Context appCtx = context.getApplicationContext();
+            final PackageManager pm = appCtx.getPackageManager();
+            final ComponentName trigger = new ComponentName(appCtx, QsbRebindTriggerReceiver.class);
+            int curState = pm.getComponentEnabledSetting(trigger);
+            int nextState = (curState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+                    ? PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    : PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+            pm.setComponentEnabledSetting(
+                    trigger,
+                    nextState,
+                    PackageManager.DONT_KILL_APP
+            );
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static int repairAndRefresh(Context context, boolean forceRebind) {
+        boolean restored = ensureSearchProvider(context);
+        boolean active = isSearchProviderActive(context);
+        boolean needsRebind = restored || forceRebind || (active && getBoundWidgetCount(context) == 0);
+        if (needsRebind) {
+            triggerQsbRebind(context);
+        }
+        long nextBoundaryMs = updateAllWidgetsAndReturnNext(context);
+        scheduleNextRefresh(context, nextBoundaryMs, -1);
+        scheduleCalendarObserverJob(context, -1);
+        if (!active) {
+            return REPAIR_NEEDS_PERMISSION;
+        }
+        return needsRebind ? REPAIR_OK_REBOUND : REPAIR_OK_ALREADY_ACTIVE;
     }
 
     static long updateAllWidgetsAndReturnNext(Context context) {
@@ -135,7 +214,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         return System.currentTimeMillis() + MAX_ALARM_INTERVAL_MS;
     }
 
-    private static String formatDateHeadline(long nowMs) {
+    static String formatDateHeadline(long nowMs) {
         Locale loc = Locale.getDefault();
         Date nowDate = new Date(nowMs);
         String month = new SimpleDateFormat("MMMM", loc).format(nowDate);
@@ -172,7 +251,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
             "Night · Waning Crescent"
     };
 
-    private static TimeOfDayInfo getTimeOfDayInfo(long nowMs) {
+    static TimeOfDayInfo getTimeOfDayInfo(long nowMs) {
         Calendar cal = Calendar.getInstance();
         cal.setTimeInMillis(nowMs);
         int minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
@@ -228,7 +307,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
      * Computes Sun-Moon true ecliptic elongation (0..360 deg) via Jean Meeus
      * Astronomical Algorithms (Ch. 25 solar longitude + Ch. 47 ELP-2000/82 principal terms).
      */
-    private static double computeLunarElongationDeg(long epochMs) {
+    static double computeLunarElongationDeg(long epochMs) {
         double jdTD = (epochMs + DELTA_T_MS) / 86_400_000.0 + 2440587.5;
         double t = (jdTD - 2451545.0) / 36525.0;
         double t2 = t * t;
@@ -268,7 +347,11 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         return normalizeDeg(moonLon - sunLon);
     }
 
-    private static int getMoonPhaseIndex(double elongDeg) {
+    static String getMoonPhaseName(int phaseIndex) {
+        return MOON_PHASE_LABELS[phaseIndex].replace("Night · ", "");
+    }
+
+    static int getMoonPhaseIndex(double elongDeg) {
         if (elongDeg >= MOON_PHASE_MAX_DEG[7] || elongDeg < MOON_PHASE_MAX_DEG[0]) {
             return 0;
         }
@@ -387,7 +470,7 @@ public class AtAGlanceWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static CalendarQueryResult queryNextEvent(Context context, long now) {
+    static CalendarQueryResult queryNextEvent(Context context, long now) {
         long nextMidnight = getNextLocalMidnight(now);
         long nextRefreshAt = nextMidnight;
 

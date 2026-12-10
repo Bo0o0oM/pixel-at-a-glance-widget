@@ -1,18 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.lava.ataglance"
-    android:versionCode="5"
-    android:versionName="4.1">
+    android:versionCode="6"
+    android:versionName="5.0">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <queries>
         <package android:name="com.google.android.calendar" />
     </queries>
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_app_launcher"
         android:label="At a Glance">
+        <activity
+            android:name=".AtAGlanceActivity"
+            android:exported="true"
+            android:label="At a Glance"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <receiver
             android:name=".AtAGlanceWidgetProvider"
             android:exported="true">
@@ -29,6 +41,17 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/at_a_glance_info" />
+        </receiver>
+        <receiver
+            android:name=".QsbRebindTriggerReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/qsb_rebind_trigger_info" />
         </receiver>
         <service
             android:name=".CalendarSyncJobService"
